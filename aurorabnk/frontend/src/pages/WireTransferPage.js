@@ -157,7 +157,7 @@ function WireTransferPage() {
           fromAccount: formData.fromAccount,
           date: new Date().toISOString().split('T')[0],
           time: new Date().toLocaleTimeString(),
-          status: 'pending',
+          status: 'paid',
         });
         setShowReceiptModal(true);
       } else {
@@ -579,7 +579,7 @@ function WireTransferPage() {
               <div className="mb-3 space-y-0.5">
                 <ReceiptRow label="DATE:">{receipt.date}</ReceiptRow>
                 <ReceiptRow label="REFERENCE:"><span className="break-all">{receipt.reference || `WIR-${Date.now().toString().slice(-10)}`}</span></ReceiptRow>
-                <ReceiptRow label="STATUS:">PENDING APPROVAL</ReceiptRow>
+                <ReceiptRow label="STATUS:">PAID</ReceiptRow>
               </div>
 
               <div className="my-3 border-t border-black"></div>
@@ -663,7 +663,6 @@ function WireTransferPage() {
               <div className="text-center text-xs">
                 <p>Questions? Contact us:</p>
                 <p>support@aurorabank.com</p>
-                <p>1-800-AURORA-1</p>
                 <p className="mt-3">Member FDIC</p>
                 <p className="mt-2">RETAIN FOR YOUR RECORDS</p>
               </div>
