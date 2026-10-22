@@ -51,6 +51,9 @@ const inputCls =
 const money = (value) =>
   `$${Number(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
+// Shows only the last four digits of a number, e.g. 021000021 -> ****0021
+const maskLast4 = (value) => `****${String(value).slice(-4)}`;
+
 function WireTransferPage() {
   const { currentUser, transferMoney } = useBankContext();
   const navigate = useNavigate();
@@ -148,6 +151,9 @@ function WireTransferPage() {
           amount,
           recipientName: formData.recipientName,
           recipientBankName: formData.recipientBankName,
+          // Keep only the last four digits on the receipt
+          recipientAccountLast4: formData.recipientAccountNumber.trim().slice(-4),
+          recipientRoutingLast4: formData.recipientRoutingNumber.trim().slice(-4),
           fromAccount: formData.fromAccount,
           date: new Date().toISOString().split('T')[0],
           time: new Date().toLocaleTimeString(),
@@ -594,7 +600,7 @@ function WireTransferPage() {
                 <div className="ml-2 space-y-0.5">
                   <ReceiptRow label="ACCOUNT:">{receipt.fromAccount === 'checking' ? 'CHECKING' : 'SAVINGS'}</ReceiptRow>
                   {currentUser?.accountNumber && (
-                    <ReceiptRow label="ACCT #:">****{String(currentUser.accountNumber).slice(-4)}</ReceiptRow>
+                    <ReceiptRow label="ACCT #:">{maskLast4(currentUser.accountNumber)}</ReceiptRow>
                   )}
                 </div>
               </div>
@@ -607,11 +613,11 @@ function WireTransferPage() {
                 <p className="ml-2 break-words">{receipt.recipientName}</p>
                 <div className="ml-2 space-y-0.5">
                   <ReceiptRow label="BANK:">{receipt.recipientBankName}</ReceiptRow>
-                  {receipt.recipientAccountNumber && (
-                    <ReceiptRow label="ACCT #:">****{String(receipt.recipientAccountNumber).slice(-4)}</ReceiptRow>
+                  {receipt.recipientAccountLast4 && (
+                    <ReceiptRow label="ACCT #:">{maskLast4(receipt.recipientAccountLast4)}</ReceiptRow>
                   )}
-                  {receipt.recipientRoutingNumber && (
-                    <ReceiptRow label="ROUTING:">{receipt.recipientRoutingNumber}</ReceiptRow>
+                  {receipt.recipientRoutingLast4 && (
+                    <ReceiptRow label="ROUTING:">{maskLast4(receipt.recipientRoutingLast4)}</ReceiptRow>
                   )}
                 </div>
               </div>
