@@ -8,7 +8,19 @@ const path = require('path');
 dotenv.config({ path: path.resolve(__dirname, '../.env.local') });
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
 
+const { connectDB, isDBConnected } = require('./config/database');
 const app = express();
+let databaseConnectionPromise = null;
+
+const ensureDatabaseConnected = async () => {
+  if (isDBConnected()) return;
+  if (!databaseConnectionPromise) {
+    databaseConnectionPromise = connectDB().finally(() => {
+      databaseConnectionPromise = null;
+    });
+  }
+  await databaseConnectionPromise;
+};
 
 // Root route for backend health/debug
 app.get('/', (req, res) => {
@@ -77,6 +89,21 @@ app.use(cookieParser());
 // Health check route
 app.get('/api/health', (req, res) => {
   res.status(200).json({ status: 'ok', message: 'API is healthy' });
+});
+
+// Do not let Mongoose buffer API queries when a serverless entry point skips
+// the database bootstrap wrapper. Keep the health endpoint available without DB.
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureDatabaseConnected();
+    next();
+  } catch (error) {
+    console.error('[API] Database connection unavailable:', error.message);
+    res.status(503).json({
+      status: 'error',
+      message: 'Database unavailable. Please try again shortly.',
+    });
+  }
 });
 
 // Mount admin routes

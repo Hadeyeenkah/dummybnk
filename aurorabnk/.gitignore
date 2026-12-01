@@ -1,9 +1,12 @@
 # Environment files
 backend/.env
 backend/.env.local
+backend/.env*
 frontend/.env
 frontend/.env.local
 frontend/.env.production
+frontend/.env*
+archive/bank-app-deploy/bank/.env.development
 
 # Dependencies
 node_modules/
