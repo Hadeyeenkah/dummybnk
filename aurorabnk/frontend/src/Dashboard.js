@@ -16,6 +16,7 @@ import {
   Landmark,
   ReceiptText,
   ScanLine,
+  Wallet,
 } from 'lucide-react';
 import './App.css';
 
@@ -225,7 +226,11 @@ function Dashboard() {
     };
 
     fetchDailyInvestmentReturn();
-    return () => { active = false; };
+    const refreshTimer = setInterval(fetchDailyInvestmentReturn, 30000);
+    return () => {
+      active = false;
+      clearInterval(refreshTimer);
+    };
   }, [currentUser?.id]);
 
   const handleToggleNotifications = async () => {
@@ -518,6 +523,7 @@ function Dashboard() {
     { title: 'Fund market', icon: CircleDollarSign, link: '/crypto-deposit', description: 'Fund Stock market' },
     { title: 'Stocks', icon: ChartCandlestick, link: '/stocks', description: 'Invest in markets' },
     { title: 'Cards', icon: CreditCard, link: '/cards', description: 'Card controls' },
+    { title: 'Other payment methods', icon: Wallet, link: '/other-payment-methods', description: 'Cash App, Venmo, PayPal' },
   ];
 
   const handleLogout = () => {

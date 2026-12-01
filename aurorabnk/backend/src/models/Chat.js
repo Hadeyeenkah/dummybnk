@@ -22,6 +22,10 @@ const chatMessageSchema = new mongoose.Schema(
       type: String,
       required: true,
     },
+    imageData: {
+      type: String,
+      maxlength: 1400000,
+    },
     read: {
       type: Boolean,
       default: false,

@@ -1,5 +1,6 @@
+
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { API_BASE, getAuthHeaders } from '../config';
+import { API_BASE } from '../config';
 
 console.log('🌍 Environment:', process.env.NODE_ENV);
 console.log('🔗 API_BASE:', API_BASE);
@@ -15,36 +16,6 @@ export const useBankContext = () => {
   return context;
 };
 
-// --- Protocol-cleanup helper -------------------------------------------------
-// Collapses any run of leading "http://" / "https://" prefixes into a single,
-// correctly-cased scheme. This guards against values like:
-//   "http://https://newbackend-ten.vercel.app"  ->  "https://newbackend-ten.vercel.app"
-//   "https://http://localhost:5001"             ->  "http://localhost:5001"
-// which typically happen when a scheme is hard-coded somewhere and then
-// concatenated with an env var that ALSO already includes a scheme
-// (e.g. `https://${process.env.REACT_APP_API_BASE}` where the env var is
-// already "https://newbackend-ten.vercel.app").
-const cleanApiBase = (base) => {
-  if (!base || typeof base !== 'string') return base;
-
-  const trimmed = base.trim();
-  const schemeRun = trimmed.match(/^(?:https?:\/\/)+/i);
-
-  if (!schemeRun) {
-    // No scheme at all (e.g. relative path) — leave untouched here;
-    // callers decide how to treat relative bases.
-    return trimmed;
-  }
-
-  // Grab every scheme in the run and keep only the LAST one, since that's
-  // the one immediately followed by the actual host.
-  const schemes = schemeRun[0].match(/https?:\/\//gi) || [];
-  const lastScheme = schemes[schemes.length - 1].toLowerCase();
-  const rest = trimmed.slice(schemeRun[0].length);
-
-  return `${lastScheme}${rest}`;
-};
-
 export const BankProvider = ({ children }) => {
   // Current logged-in user
   const [currentUser, setCurrentUser] = useState(null);
@@ -54,7 +25,7 @@ export const BankProvider = ({ children }) => {
   const [, setBackendError] = useState(null);
   // Prevent repeated initialization
   const [hasInitialized, setHasInitialized] = useState(false);
-
+  
   // All users data
   const [users, setUsers] = useState([
     {
@@ -91,46 +62,60 @@ export const BankProvider = ({ children }) => {
   // Admin pending approvals
   const [pendingApprovals, setPendingApprovals] = useState([]);
 
+
+
   // Helper to get API base (for local dev or env override)
   const getApiBase = () => {
     return API_BASE;
   };
 
-  // Map logical API paths to Netlify function endpoints for production
-  const FUNCTION_MAP = {
-    '/auth/login': '/auth/login',
-    '/auth/register': '/auth-register',
-    '/auth/profile': '/auth/profile',
-    '/transfers': '/transfers',
-    '/transactions': '/transactions',
-    '/bills': '/bills',
-    '/notifications': '/notifications',
-    '/chat/conversation': '/chat-conversation',
-    '/dashboard': '/dashboard',
-    '/admin/users': '/admin-users',
+  // Helper to get auth headers for Safari/Apple device fallback
+  const getAuthHeaders = (additionalHeaders = {}) => {
+    const headers = { 'Content-Type': 'application/json', ...additionalHeaders };
+    const token = localStorage.getItem('accessToken');
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+    return headers;
   };
 
-  // getEndpoint is wrapped in useCallback for stability.
-  // FIX: normalize API_BASE through cleanApiBase() and strip trailing
-  // slashes before concatenating, so a misconfigured env var that already
-  // contains "http://" or "https://" never produces a doubled-up scheme.
-  const getEndpoint = useCallback(
-    (path) => {
-      if (API_BASE && !API_BASE.startsWith('/')) {
-        const cleanBase = cleanApiBase(API_BASE).replace(/\/+$/, '');
-        return `${cleanBase}${path}`;
-      }
-      return `/api${FUNCTION_MAP[path] || path}`;
-    },
-    [API_BASE] // eslint-disable-line react-hooks/exhaustive-deps
-  );
+
+
+
+// Map logical API paths to Netlify function endpoints for production
+const FUNCTION_MAP = {
+  '/auth/login': '/auth/login',
+  '/auth/register': '/auth-register',
+  '/auth/profile': '/auth/profile',
+  '/transfers': '/transfers',
+  '/transactions': '/transactions',
+  '/bills': '/bills',
+  '/notifications': '/notifications',
+  '/chat/conversation': '/chat-conversation',
+  '/dashboard': '/dashboard',
+  '/admin/users': '/admin-users'
+};
+
+
+
+// getEndpoint is now wrapped in useCallback for stability
+const getEndpoint = useCallback(
+  (path) => {
+    // Always use API_BASE from env, fallback to relative /api
+    if (API_BASE && !API_BASE.startsWith('/')) {
+      return `${API_BASE}${path}`;
+    }
+    return `/api${FUNCTION_MAP[path] || path}`;
+  },
+  [API_BASE]
+);
 
   // Try to detect a reachable backend and fall back to relative `/api` if unreachable.
   const tryResolveApiBase = useCallback(async () => {
     // Prefer local relative proxy during development or when running on localhost
     const runningLocally = (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'))
       || process.env.NODE_ENV === 'development';
-    const candidates = runningLocally ? ['/api', cleanApiBase(getApiBase())] : [cleanApiBase(getApiBase()), '/api'];
+    const candidates = runningLocally ? ['/api', getApiBase()] : [getApiBase(), '/api'];
     const timeoutMs = 1500;
 
     const tryFetch = async (url) => {
@@ -146,7 +131,6 @@ export const BankProvider = ({ children }) => {
     };
 
     for (const candidate of candidates) {
-      if (!candidate) continue;
       // normalize candidate to ensure it doesn't double `/api`
       const normalized = candidate.endsWith('/api') ? candidate : `${candidate.replace(/\/+$/, '')}/api`;
       // try common health endpoints
@@ -170,6 +154,7 @@ export const BankProvider = ({ children }) => {
     setBackendError('Backend unreachable. Using relative `/api` proxy. Start backend or set REACT_APP_API_BASE.');
     console.warn('⚠️  Backend not reachable at configured hosts; using /api fallback');
   }, []);
+
 
   const fetchProfile = useCallback(async () => {
     try {
@@ -224,11 +209,11 @@ export const BankProvider = ({ children }) => {
 
       const data = await res.json();
       console.log('✅ Profile data received:', { email: data.user?.email });
-
+      
       // Don't fetch transactions on login - they'll be fetched when dashboard mounts (lazy load)
       let transactions = [];
       let pendingTransactions = [];
-
+      
       setCurrentUser({
         id: data.user._id || data.user.id,
         name: `${data.user.firstName} ${data.user.lastName}`.trim() || data.user.email,
@@ -239,8 +224,8 @@ export const BankProvider = ({ children }) => {
         accountNumber: data.user.accountNumber || 'Generating...',
         routingNumber: data.user.routingNumber || '026009593',
         balance: data.user.balance ?? 0,
-        checking: (data.user.accounts?.find(a => a.accountType === 'checking')?.balance) ?? 0,
-        savings: (data.user.accounts?.find(a => a.accountType === 'savings')?.balance) ?? 0,
+        checking: (data.user.accounts?.find(a => a.accountType==='checking')?.balance) ?? 0,
+        savings: (data.user.accounts?.find(a => a.accountType==='savings')?.balance) ?? 0,
         transactions,
         pendingTransactions,
       });
@@ -293,7 +278,7 @@ export const BankProvider = ({ children }) => {
       console.log('🔐 Login attempt:', email);
       const loginUrl = getEndpoint('/auth/login');
       console.log('📡 Calling:', loginUrl);
-
+      
       const res = await fetch(loginUrl, {
         method: 'POST',
         credentials: 'include',
@@ -302,35 +287,39 @@ export const BankProvider = ({ children }) => {
       });
       // Clear previous backend error when we get a network response
       setBackendError(null);
-
+      
       console.log('📡 Login response status:', res.status);
       console.log('🍪 Response headers:', Array.from(res.headers.entries()));
-
+      
       if (!res.ok) {
-        const rawText = await res.text();
-        let errorData = null;
-
-        try {
-          errorData = JSON.parse(rawText);
-        } catch (_) {
-          // Body wasn't valid JSON — fall through to raw text handling below
-        }
-
-        if (errorData) {
-          console.error('❌ Login failed:', errorData);
+        // Check if response is JSON
+        const contentType = res.headers.get('content-type');
+        if (contentType?.includes('application/json')) {
+          const errorData = await res.json();
+          if (errorData.code === 'ACCOUNT_LOCKED') {
+            localStorage.removeItem('accessToken');
+            localStorage.removeItem('refreshToken');
+            setCurrentUser(null);
+            setIsAuthenticated(false);
+          }
+          console.error('❌ Login failed:', {
+            status: res.status,
+            code: errorData.code,
+            message: errorData.message,
+          });
           return {
             success: false,
             message: errorData.message || `Login failed (${res.status})`,
+            code: errorData.code,
+            lockedSupportToken: errorData.lockedSupportToken,
           };
         } else {
-          console.error('❌ Non-JSON error response:', rawText.substring(0, 200));
-          return {
-            success: false,
-            message: `Server error: ${res.status} - ${res.statusText}`,
-          };
+          const text = await res.text();
+          console.error('❌ Non-JSON error response:', text.substring(0, 200));
+          return { success: false, message: `Server error: ${res.status} - ${res.statusText}` };
         }
       }
-
+      
       // Verify response is JSON
       const contentType = res.headers.get('content-type');
       if (!contentType?.includes('application/json')) {
@@ -338,16 +327,16 @@ export const BankProvider = ({ children }) => {
         console.error('❌ Non-JSON success response:', text.substring(0, 200));
         return { success: false, message: 'Invalid server response' };
       }
-
+      
       const data = await res.json();
-
+      
       // Store tokens in localStorage for Safari/Apple devices that block cookies
       if (data.tokens) {
         console.log('💾 Storing tokens in localStorage for Safari fallback');
         localStorage.setItem('accessToken', data.tokens.accessToken);
         localStorage.setItem('refreshToken', data.tokens.refreshToken);
       }
-
+      
       console.log('✅ Login successful, fetching profile...');
       // Fetch profile immediately (no delay - cookies are already set)
       const profileSuccess = await fetchProfile();
@@ -368,12 +357,14 @@ export const BankProvider = ({ children }) => {
     }
   };
 
+
   // Logout function
   const logout = async () => {
     try {
       await fetch(getEndpoint('/auth/logout'), {
         credentials: 'include',
         method: 'POST',
+        credentials: 'include',
       });
     } catch {}
     // Clear localStorage tokens (Safari fallback)
@@ -389,7 +380,8 @@ export const BankProvider = ({ children }) => {
       const res = await fetch(getEndpoint('/auth/profile'), {
         credentials: 'include',
         method: 'PUT',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        credentials: 'include',
+        headers: getAuthHeaders(),
         body: JSON.stringify(profileData),
       });
       if (!res.ok) {
@@ -644,9 +636,10 @@ export const BankProvider = ({ children }) => {
 
       // Save debit transaction to backend
       const saveDebit = fetch(getEndpoint('/transactions'), {
+        credentials: 'include',
         method: 'POST',
         credentials: 'include',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           amount: -numericAmount,
           description: debitTx.description,
@@ -663,7 +656,7 @@ export const BankProvider = ({ children }) => {
       const saveCredit = fetch(getEndpoint('/transactions'), {
         method: 'POST',
         credentials: 'include',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           amount: numericAmount,
           description: creditTx.description,
@@ -745,7 +738,7 @@ export const BankProvider = ({ children }) => {
     fetch(getEndpoint('/transactions'), {
       method: 'POST',
       credentials: 'include',
-      headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         amount: -numericAmount,
         description: pendingTx.description,
@@ -804,7 +797,7 @@ export const BankProvider = ({ children }) => {
       const res = await fetch(getEndpoint('/bills'), {
         method: 'POST',
         credentials: 'include',
-        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           payee: billData.payee,
           amount: parseFloat(billData.amount),
@@ -849,7 +842,7 @@ export const BankProvider = ({ children }) => {
 
       return {
         success: true,
-        message: data.message || 'Bill payment submitted for admin approval',
+        message: 'Bill payment completed successfully',
         bill: data.bill,
         transaction: data.transaction,
       };
@@ -863,13 +856,15 @@ export const BankProvider = ({ children }) => {
   };
 
   // Update current user with transactions (for lazy loading)
-  const updateTransactions = useCallback((transactions, pendingTransactions) => {
-    setCurrentUser((prev) => prev ? {
-      ...prev,
-      transactions: transactions || prev.transactions || [],
-      pendingTransactions: pendingTransactions || prev.pendingTransactions || [],
-    } : prev);
-  }, []);
+  const updateTransactions = (transactions, pendingTransactions) => {
+    if (currentUser) {
+      setCurrentUser(prev => ({
+        ...prev,
+        transactions: transactions || prev.transactions || [],
+        pendingTransactions: pendingTransactions || prev.pendingTransactions || [],
+      }));
+    }
+  };
 
   const value = {
     currentUser,
@@ -879,9 +874,6 @@ export const BankProvider = ({ children }) => {
     pendingApprovals,
     login,
     logout,
-    // Consumers that mutate account data outside the context (for example a
-    // paper stock order) can refresh the shared dashboard balance safely.
-    refreshProfile: fetchProfile,
     updateProfile,
     addTransaction,
     approveTransaction,

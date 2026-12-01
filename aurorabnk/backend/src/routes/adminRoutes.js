@@ -36,16 +36,22 @@ router.get('/users', protect, requireRole('admin'), async (req, res) => {
         const savings = user.accounts?.find(a => a.accountType === 'savings')?.balance || 0;
 
         // Same auto-vs-override logic as /market/overview: if this user has
-        // no manual override, their return is calculated live from what
-        // they actually have on trade today × the global rate.
+        // no dollar override, their return is calculated from today's trades
+        // and their individual rate, falling back to the global rate.
         const estimatedTradeTotal = await getUserTradeTotal(user._id);
         const hasReturnOverride = Number.isFinite(user.todaysReturnOverride);
+        const marketSettingsOverride = user.marketSettingsOverride?.toObject?.()
+          || user.marketSettingsOverride
+          || {};
+        const userReturnPercent = Number.isFinite(marketSettingsOverride.todaysReturnPercent)
+          ? marketSettingsOverride.todaysReturnPercent
+          : globalReturnPercent;
         const todaysReturn = hasReturnOverride
           ? user.todaysReturnOverride
-          : Number((estimatedTradeTotal * globalReturnPercent / 100).toFixed(2));
+          : Number((estimatedTradeTotal * userReturnPercent / 100).toFixed(2));
         const todaysReturnPercent = hasReturnOverride
           ? Number((estimatedTradeTotal > 0 ? (user.todaysReturnOverride / estimatedTradeTotal) * 100 : 0).toFixed(2))
-          : globalReturnPercent;
+          : userReturnPercent;
 
         return {
           id: user._id,
@@ -77,11 +83,13 @@ router.get('/users', protect, requireRole('admin'), async (req, res) => {
             accountType: t.accountType,
           })),
           role: user.role,
+          isLocked: user.isLocked,
           approvalStatus: user.approvalStatus,
           estimatedTradeTotal,
           todaysReturn,
           todaysReturnPercent,
           hasReturnOverride,
+          marketSettingsOverride,
         };
       })
     );
@@ -156,6 +164,42 @@ router.patch('/users/:userId/approval', protect, requireRole('admin'), async (re
   }
 });
 
+router.patch('/users/:userId/lock', protect, requireRole('admin'), async (req, res) => {
+  const { userId } = req.params;
+  const { isLocked } = req.body || {};
+  if (!mongoose.isValidObjectId(userId)) {
+    return res.status(400).json({ message: 'Invalid user ID.' });
+  }
+  if (typeof isLocked !== 'boolean') {
+    return res.status(400).json({ message: 'Lock status must be true or false.' });
+  }
+
+  try {
+    const user = await User.findOneAndUpdate(
+      { _id: userId, role: 'user' },
+      { $set: { isLocked } },
+      { new: true, runValidators: true }
+    ).select('firstName lastName email isLocked');
+
+    if (!user) {
+      return res.status(404).json({ message: 'User not found.' });
+    }
+
+    return res.json({
+      message: isLocked ? 'User account locked.' : 'User account unlocked.',
+      user: {
+        id: user._id,
+        name: `${user.firstName} ${user.lastName}`,
+        email: user.email,
+        isLocked: user.isLocked,
+      },
+    });
+  } catch (error) {
+    console.error('Update user lock error:', error);
+    return res.status(500).json({ message: 'Unable to update user lock status.' });
+  }
+});
+
 // Update user balance
 router.patch('/users/:userId/balance', protect, requireRole('admin'), async (req, res) => {
   console.log('[ADMIN] PATCH /users/:userId/balance', { ip: req.ip, time: new Date().toISOString(), user: req.userId, params: req.params, body: req.body });
@@ -223,16 +267,18 @@ router.patch('/users/:userId/return', protect, requireRole('admin'), async (req,
 
     const estimatedTradeTotal = await getUserTradeTotal(user._id);
     const hasReturnOverride = Number.isFinite(user.todaysReturnOverride);
+    const globalSettings = await MarketSettings.findOne({ key: 'primary' });
+    const returnPercent = Number.isFinite(user.marketSettingsOverride?.todaysReturnPercent)
+      ? user.marketSettingsOverride.todaysReturnPercent
+      : Number(globalSettings?.todaysReturnPercent ?? 10.5);
     let todaysReturn = user.todaysReturnOverride;
     let todaysReturnPercent = hasReturnOverride
       ? Number((estimatedTradeTotal > 0 ? (user.todaysReturnOverride / estimatedTradeTotal) * 100 : 0).toFixed(2))
       : null;
 
     if (!hasReturnOverride) {
-      const marketSettings = await MarketSettings.findOne({ key: 'primary' });
-      const globalReturnPercent = Number(marketSettings?.todaysReturnPercent ?? 10.5);
-      todaysReturn = Number((estimatedTradeTotal * globalReturnPercent / 100).toFixed(2));
-      todaysReturnPercent = globalReturnPercent;
+      todaysReturn = Number((estimatedTradeTotal * returnPercent / 100).toFixed(2));
+      todaysReturnPercent = returnPercent;
     }
 
     res.json({
@@ -677,8 +723,37 @@ router.get('/conversations', protect, requireRole('admin'), async (req, res) => 
   try {
     const conversations = await ChatConversation.find()
       .sort({ lastMessageTime: -1, createdAt: -1 });
-    
-    res.json({ success: true, conversations });
+    const unreadMessages = await ChatMessage.aggregate([
+      { $match: { conversationId: { $in: conversations.map((conversation) => conversation._id) }, senderRole: 'user', read: false } },
+      { $sort: { createdAt: -1 } },
+      {
+        $group: {
+          _id: '$conversationId',
+          count: { $sum: 1 },
+          latestMessage: { $first: '$message' },
+          latestSenderName: { $first: '$senderName' },
+          latestMessageTime: { $first: '$createdAt' },
+        },
+      },
+    ]);
+    const unreadCounts = new Map(
+      unreadMessages.map((item) => [item._id.toString(), item])
+    );
+
+    res.json({
+      success: true,
+      conversations: conversations.map((conversation) => ({
+        ...conversation.toObject(),
+        adminUnreadCount: unreadCounts.get(conversation._id.toString())?.count || 0,
+        latestUnreadMessage: unreadCounts.has(conversation._id.toString())
+          ? {
+              message: unreadCounts.get(conversation._id.toString()).latestMessage,
+              senderName: unreadCounts.get(conversation._id.toString()).latestSenderName,
+              createdAt: unreadCounts.get(conversation._id.toString()).latestMessageTime,
+            }
+          : null,
+      })),
+    });
   } catch (error) {
     console.error('Get conversations error:', error);
     res.status(500).json({ success: false, message: 'Server error' });

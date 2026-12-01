@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { useBankContext } from '../context/BankContext';
 import AuroraBankLogo from '../components/AuroraBankLogo';
 import { API_BASE } from '../config';
+import { readChatImage } from '../utils/chatImage';
+import { Bell } from 'lucide-react';
 import '../App.css';
 
 /*
@@ -88,6 +90,12 @@ function AdminPage() {
   const [displayPendingUsers, setDisplayPendingUsers] = useState([]);
   const [displayPendingApprovals, setDisplayPendingApprovals] = useState([]);
   const [pendingUserActionId, setPendingUserActionId] = useState(null);
+  const [updatingLockUserId, setUpdatingLockUserId] = useState(null);
+  const [expandedMarketUserId, setExpandedMarketUserId] = useState(null);
+  const [userMarketDrafts, setUserMarketDrafts] = useState({});
+  const [savingUserMarketSettingsId, setSavingUserMarketSettingsId] = useState(null);
+  const [userMarketSettingsError, setUserMarketSettingsError] = useState('');
+  const [showNotifications, setShowNotifications] = useState(false);
   const [lastUpdate, setLastUpdate] = useState(new Date());
   const [loading, setLoading] = useState(true);
   const [showAddTransactionModal, setShowAddTransactionModal] = useState(false);
@@ -101,6 +109,8 @@ function AdminPage() {
   const [selectedConversationId, setSelectedConversationId] = useState(null);
   const [conversationMessages, setConversationMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
+  const [chatImageAttachment, setChatImageAttachment] = useState('');
+  const [chatImageError, setChatImageError] = useState('');
   const [chatSending, setChatSending] = useState(false);
   const [chatClearing, setChatClearing] = useState(false);
   const [marketSettings, setMarketSettings] = useState(defaultMarketSettings);
@@ -117,12 +127,18 @@ function AdminPage() {
   const marketSettingsVersion = useRef(0);
   const adminFetchInFlight = useRef(false);
   const selectedConversationIdRef = useRef(null);
+  const chatImageInputRef = useRef(null);
   const conversationMessagesRequestVersion = useRef(0);
   const isMounted = useRef(false);
   // Today's return is per user (user A's return can differ from user B's),
   // so it's edited as a draft keyed by user id rather than one global value.
   const [userReturnDrafts, setUserReturnDrafts] = useState({});
   const [savingUserReturnId, setSavingUserReturnId] = useState(null);
+  const unreadChatMessageCount = conversations.reduce(
+    (count, conversation) => count + Number(conversation.adminUnreadCount || 0),
+    0
+  );
+  const notificationCount = unreadChatMessageCount + displayPendingApprovals.length;
   // Which user ids already have a seeded draft, so polling doesn't overwrite
   // a return an admin is mid-typing for a user.
   const userReturnInitialized = useRef(new Set());
@@ -440,6 +456,114 @@ function AdminPage() {
     }
   };
 
+  const handleOpenUserMarketSettings = (user) => {
+    if (expandedMarketUserId === user.id) {
+      setExpandedMarketUserId(null);
+      return;
+    }
+
+    const overrides = user.marketSettingsOverride || {};
+    setUserMarketDrafts((drafts) => ({
+      ...drafts,
+      [user.id]: {
+        todaysReturnPercent: overrides.todaysReturnPercent == null
+          ? ''
+          : String(overrides.todaysReturnPercent),
+        marketStatus: overrides.marketStatus || 'inherit',
+        marketMessage: overrides.marketMessage || '',
+        watchlistChanges: Object.fromEntries(
+          (overrides.watchlistChanges || []).map(({ symbol, changePercent }) => [
+            symbol,
+            String(changePercent),
+          ])
+        ),
+      },
+    }));
+    setUserMarketSettingsError('');
+    setExpandedMarketUserId(user.id);
+  };
+
+  const handleSaveUserMarketSettings = async (userId) => {
+    const draft = userMarketDrafts[userId];
+    if (!draft) return;
+
+    const watchlistChanges = Object.entries(draft.watchlistChanges)
+      .filter(([, value]) => value !== '')
+      .map(([symbol, value]) => ({ symbol, changePercent: Number(value) }));
+    const invalidPercent = (value) => value !== '' && (
+      !Number.isFinite(Number(value)) || Number(value) < -99.99 || Number(value) > 100
+    );
+    if (
+      invalidPercent(draft.todaysReturnPercent)
+      || watchlistChanges.some(({ changePercent }) => (
+        !Number.isFinite(changePercent) || changePercent < -99.99 || changePercent > 100
+      ))
+    ) {
+      setUserMarketSettingsError('Enter valid percentages between -99.99 and 100 before saving.');
+      return;
+    }
+
+    setSavingUserMarketSettingsId(userId);
+    setUserMarketSettingsError('');
+    try {
+      const response = await fetch(`${API_BASE}/market/users/${encodeURIComponent(userId)}/settings`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          todaysReturnPercent: draft.todaysReturnPercent === '' ? null : Number(draft.todaysReturnPercent),
+          marketStatus: draft.marketStatus === 'inherit' ? null : draft.marketStatus,
+          marketMessage: draft.marketMessage.trim() || null,
+          watchlistChanges,
+        }),
+      });
+      const data = await readResponseData(response);
+      if (!response.ok) {
+        if (handleAuthorizationFailure(response)) return;
+        throw new Error(data.message || 'Unable to save this user’s market settings.');
+      }
+
+      if (isMounted.current) {
+        setDisplayUsers((users) => users.map((user) => (
+          user.id === userId ? { ...user, marketSettingsOverride: data.marketSettingsOverride } : user
+        )));
+      }
+    } catch (error) {
+      console.error('Save user market settings error:', error);
+      setUserMarketSettingsError(error.message || 'Unable to save this user’s market settings.');
+    } finally {
+      if (isMounted.current) setSavingUserMarketSettingsId(null);
+    }
+  };
+
+  const handleToggleUserLock = async (user) => {
+    const isLocked = !Boolean(user.isLocked);
+    setUpdatingLockUserId(user.id);
+    try {
+      const response = await fetch(`${API_BASE}/admin/users/${encodeURIComponent(user.id)}/lock`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ isLocked }),
+      });
+      const data = await readResponseData(response);
+      if (!response.ok) {
+        if (handleAuthorizationFailure(response)) return;
+        throw new Error(data.message || 'Unable to update account lock status.');
+      }
+      if (isMounted.current) {
+        setDisplayUsers((users) => users.map((item) => (
+          item.id === user.id ? { ...item, isLocked: data.user.isLocked } : item
+        )));
+      }
+    } catch (error) {
+      console.error('Update user lock error:', error);
+      alert(error.message || 'Unable to update account lock status. Please try again.');
+    } finally {
+      if (isMounted.current) setUpdatingLockUserId(null);
+    }
+  };
+
   const handleResetWatchlistChanges = () => {
     marketFormDirty.current = true;
     setMarketForm((current) => ({
@@ -478,12 +602,25 @@ function AdminPage() {
         const data = await readResponseData(res);
         // A slower response for a conversation that was just deselected must
         // not replace the messages for the newly selected conversation.
-        if (
+        const isCurrentConversation = (
           isMounted.current
           && selectedConversationIdRef.current === convId
           && conversationMessagesRequestVersion.current === requestVersion
-        ) {
+        );
+        if (isCurrentConversation) {
           setConversationMessages(Array.isArray(data.messages) ? data.messages : []);
+          const readRes = await fetch(`${API_BASE}/chat/messages/${encodeURIComponent(convId)}/read`, {
+            method: 'PUT',
+            credentials: 'include',
+            headers: getAuthHeaders(),
+          });
+          if (readRes.ok) {
+            await fetchConversations();
+          } else if (handleAuthorizationFailure(readRes)) {
+            return;
+          } else {
+            console.error('Failed to mark chat messages as read:', await readResponseData(readRes));
+          }
         }
       } else if (handleAuthorizationFailure(res)) {
         return;
@@ -533,14 +670,23 @@ function AdminPage() {
     selectedConversationIdRef.current = conversationId;
     setSelectedConversationId(conversationId);
     setConversationMessages([]);
+    setChatImageAttachment('');
+    setChatImageError('');
+    if (chatImageInputRef.current) chatImageInputRef.current.value = '';
     fetchConversationMessages(conversationId);
+  };
+
+  const handleOpenChatNotification = (conversation) => {
+    setActiveTab('chat');
+    setShowNotifications(false);
+    handleSelectConversation(conversation._id);
   };
 
   // Send chat message
   const handleSendChatMessage = async () => {
     const conversationId = selectedConversationIdRef.current;
     const message = chatInput.trim();
-    if (!message || !conversationId || chatSending) return;
+    if ((!message && !chatImageAttachment) || !conversationId || chatSending) return;
 
     setChatSending(true);
     try {
@@ -551,6 +697,7 @@ function AdminPage() {
         body: JSON.stringify({
           conversationId,
           message,
+          imageData: chatImageAttachment || undefined,
         }),
       });
 
@@ -561,6 +708,9 @@ function AdminPage() {
       }
       if (isMounted.current && selectedConversationIdRef.current === conversationId) {
         setChatInput('');
+        setChatImageAttachment('');
+        setChatImageError('');
+        if (chatImageInputRef.current) chatImageInputRef.current.value = '';
         await fetchConversationMessages(conversationId);
       }
     } catch (err) {
@@ -903,6 +1053,72 @@ function AdminPage() {
             <span className="hidden text-xs text-[#a9bcae] sm:inline">
               {loading ? 'Syncing…' : `Last synced ${lastUpdate.toLocaleTimeString()}`}
             </span>
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowNotifications((shown) => !shown)}
+                aria-label={`Notifications (${notificationCount})`}
+                aria-expanded={showNotifications}
+                className="relative rounded-md p-2 text-[#dfe6de] transition hover:bg-white/10 hover:text-white"
+              >
+                <Bell className="h-5 w-5" aria-hidden="true" />
+                {notificationCount > 0 && (
+                  <span className="absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[#9B3232] px-1 text-[10px] font-bold text-white">
+                    {notificationCount > 99 ? '99+' : notificationCount}
+                  </span>
+                )}
+              </button>
+              {showNotifications && (
+                <div className="absolute right-0 z-30 mt-2 w-72 border border-[#D9DBD2] bg-white p-3 text-[#10182B] shadow-xl">
+                  <h2 className="mb-2 px-2 text-sm font-semibold">Admin notifications</h2>
+                  {notificationCount === 0 ? (
+                    <p className="px-2 py-3 text-sm text-[#5b6459]">You’re all caught up.</p>
+                  ) : (
+                    <div className="space-y-1">
+                      {unreadChatMessageCount > 0 && (
+                        <div className="border border-[#ECEDE7] p-2">
+                          <div className="mb-1 flex items-center justify-between px-1 text-sm font-medium">
+                            <span>Unread user messages</span>
+                            <span className="bg-[#fbf1f1] px-2 py-0.5 text-xs font-semibold text-[#9B3232]">{unreadChatMessageCount}</span>
+                          </div>
+                          <div className="max-h-64 space-y-1 overflow-y-auto">
+                            {conversations.filter((conversation) => conversation.adminUnreadCount > 0).map((conversation) => (
+                              <button
+                                key={conversation._id}
+                                type="button"
+                                onClick={() => handleOpenChatNotification(conversation)}
+                                aria-label={`Open ${conversation.userName || 'user'} chat, ${conversation.adminUnreadCount} unread messages`}
+                                className="w-full px-2 py-2 text-left hover:bg-[#FAFAF7]"
+                              >
+                                <span className="flex items-center justify-between gap-2">
+                                  <span className="truncate text-sm font-semibold">{conversation.userName || 'User'}</span>
+                                  <span className="shrink-0 bg-[#fbf1f1] px-2 py-0.5 text-xs font-semibold text-[#9B3232]">{conversation.adminUnreadCount}</span>
+                                </span>
+                                <span className="block truncate text-xs text-[#8a9081]">{conversation.userEmail}</span>
+                                <span className="mt-1 block truncate text-xs text-[#5b6459]">{conversation.latestUnreadMessage?.message || 'New chat message'}</span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                      {displayPendingApprovals.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveTab('approvals');
+                            setShowNotifications(false);
+                          }}
+                          className="flex w-full items-center justify-between px-2 py-2 text-left text-sm hover:bg-[#FAFAF7]"
+                        >
+                          <span>Pending transactions</span>
+                          <span className="bg-[#FBF6EC] px-2 py-0.5 text-xs font-semibold text-[#8a6c2e]">{displayPendingApprovals.length}</span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
             <button
               onClick={handleLogout}
               className="rounded-md border border-[#3d5a4c] px-3 py-1.5 text-sm font-medium text-[#dfe6de] transition hover:border-[#6e8c7c] hover:text-white"
@@ -1298,15 +1514,152 @@ function AdminPage() {
                             </p>
                           </div>
 
-                          {editingUser !== user.id && (
-                            <button
-                              onClick={() => handleEdit(user)}
-                              className="shrink-0 rounded-md border border-[#c7ccc0] px-4 py-2 text-sm font-semibold hover:bg-[#FAFAF7]"
-                            >
-                              Edit
-                            </button>
-                          )}
+                          <div className="flex shrink-0 flex-col items-end gap-3">
+                            {user.role !== 'admin' && (
+                              <div className="flex items-center gap-3">
+                                <span className={`text-xs font-semibold ${user.isLocked ? 'text-[#9B3232]' : 'text-[#1E7245]'}`}>
+                                  {user.isLocked ? 'Locked' : 'Active'}
+                                </span>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={Boolean(user.isLocked)}
+                                  aria-label={`${user.isLocked ? 'Unlock' : 'Lock'} ${user.name}'s account`}
+                                  disabled={updatingLockUserId === user.id}
+                                  onClick={() => handleToggleUserLock(user)}
+                                  className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors disabled:cursor-wait disabled:opacity-60 ${user.isLocked ? 'bg-[#9B3232]' : 'bg-[#1E7245]'}`}
+                                >
+                                  <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${user.isLocked ? 'translate-x-6' : 'translate-x-1'}`} />
+                                </button>
+                              </div>
+                            )}
+                            {editingUser !== user.id && (
+                              <button
+                                onClick={() => handleEdit(user)}
+                                className="rounded-md border border-[#c7ccc0] px-4 py-2 text-sm font-semibold hover:bg-[#FAFAF7]"
+                              >
+                                Edit
+                              </button>
+                            )}
+                            {user.role !== 'admin' && (
+                              <button
+                                type="button"
+                                aria-expanded={expandedMarketUserId === user.id}
+                                disabled={!marketSettingsLoaded}
+                                onClick={() => handleOpenUserMarketSettings(user)}
+                                className="rounded-md border border-[#163B2E] px-4 py-2 text-sm font-semibold text-[#163B2E] hover:bg-[#FAFAF7] disabled:cursor-wait disabled:opacity-50"
+                              >
+                                {expandedMarketUserId === user.id ? 'Hide stock controls' : 'Stock controls'}
+                              </button>
+                            )}
+                          </div>
                         </div>
+                        {expandedMarketUserId === user.id && userMarketDrafts[user.id] && (
+                          <div className="mt-6 border-t border-[#ECEDE7] pt-5">
+                            <div className="mb-4">
+                              <h4 className="font-semibold">Stock market settings for {user.name}</h4>
+                              <p className="mt-1 text-xs text-[#8a9081]">
+                                Leave fields blank or set market status to inherit the default settings.
+                                Current default return rate: {marketSettings.todaysReturnPercent}%.
+                              </p>
+                            </div>
+                            <div className="grid gap-4 md:grid-cols-3">
+                              <label className="block text-sm font-semibold">
+                                Return rate override (%)
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  value={userMarketDrafts[user.id].todaysReturnPercent}
+                                  placeholder={`Inherit ${marketSettings.todaysReturnPercent}%`}
+                                  onChange={(event) => setUserMarketDrafts((drafts) => ({
+                                    ...drafts,
+                                    [user.id]: { ...drafts[user.id], todaysReturnPercent: event.target.value },
+                                  }))}
+                                  className="mt-2 w-full rounded-md border border-[#c7ccc0] px-3 py-2 text-sm outline-none focus:border-[#163B2E] focus:ring-2 focus:ring-[#163B2E]/15"
+                                />
+                              </label>
+                              <label className="block text-sm font-semibold">
+                                Market status override
+                                <select
+                                  value={userMarketDrafts[user.id].marketStatus}
+                                  onChange={(event) => setUserMarketDrafts((drafts) => ({
+                                    ...drafts,
+                                    [user.id]: { ...drafts[user.id], marketStatus: event.target.value },
+                                  }))}
+                                  className="mt-2 w-full rounded-md border border-[#c7ccc0] bg-white px-3 py-2 text-sm outline-none focus:border-[#163B2E] focus:ring-2 focus:ring-[#163B2E]/15"
+                                >
+                                  <option value="inherit">Inherit default ({marketSettings.marketStatus})</option>
+                                  <option value="open">Open</option>
+                                  <option value="closed">Closed</option>
+                                </select>
+                              </label>
+                              <label className="block text-sm font-semibold">
+                                Market note override
+                                <textarea
+                                  rows="2"
+                                  maxLength="160"
+                                  value={userMarketDrafts[user.id].marketMessage}
+                                  placeholder={`Inherit: ${marketSettings.marketMessage}`}
+                                  onChange={(event) => setUserMarketDrafts((drafts) => ({
+                                    ...drafts,
+                                    [user.id]: { ...drafts[user.id], marketMessage: event.target.value },
+                                  }))}
+                                  className="mt-2 w-full rounded-md border border-[#c7ccc0] px-3 py-2 text-sm outline-none focus:border-[#163B2E] focus:ring-2 focus:ring-[#163B2E]/15"
+                                />
+                              </label>
+                            </div>
+                            <h5 className="mb-3 mt-6 font-semibold">Market movement overrides</h5>
+                            <p className="mb-3 text-xs text-[#8a9081]">Leave a symbol blank to inherit its default movement.</p>
+                            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                              {marketWatchlistSymbols.map((symbol) => {
+                                const inheritedChange = marketSettings.watchlistChanges?.find(
+                                  (change) => change.symbol === symbol
+                                )?.changePercent;
+                                return (
+                                  <label key={symbol} className="border border-[#ECEDE7] bg-[#FAFAF7] p-3">
+                                    <span className="mb-2 block text-sm font-semibold">
+                                      {symbol} <span className="font-normal text-[#8a9081]">{marketWatchlistNames[symbol]}</span>
+                                    </span>
+                                    <span className="flex items-center gap-2">
+                                      <input
+                                        type="number"
+                                        step="0.01"
+                                        min="-99.99"
+                                        max="100"
+                                        value={userMarketDrafts[user.id].watchlistChanges[symbol] ?? ''}
+                                        placeholder={`${inheritedChange ?? 0}% inherited`}
+                                        onChange={(event) => setUserMarketDrafts((drafts) => ({
+                                          ...drafts,
+                                          [user.id]: {
+                                            ...drafts[user.id],
+                                            watchlistChanges: {
+                                              ...drafts[user.id].watchlistChanges,
+                                              [symbol]: event.target.value,
+                                            },
+                                          },
+                                        }))}
+                                        className="w-full rounded-md border border-[#c7ccc0] bg-white px-3 py-2 text-sm outline-none focus:border-[#163B2E] focus:ring-2 focus:ring-[#163B2E]/15"
+                                        aria-label={`${user.name} ${symbol} market movement percentage`}
+                                      />
+                                      <span className="text-sm text-[#8a9081]">%</span>
+                                    </span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                            {userMarketSettingsError && (
+                              <p role="alert" className="mt-4 text-sm text-[#9B3232]">{userMarketSettingsError}</p>
+                            )}
+                            <button
+                              type="button"
+                              disabled={savingUserMarketSettingsId === user.id || !marketSettingsLoaded}
+                              onClick={() => handleSaveUserMarketSettings(user.id)}
+                              className="mt-5 rounded-md bg-[#163B2E] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#0F2C22] disabled:cursor-wait disabled:opacity-50"
+                            >
+                              {savingUserMarketSettingsId === user.id ? 'Saving…' : 'Save user market controls'}
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -1531,8 +1884,18 @@ function AdminPage() {
                               selectedConversationId === conv._id ? 'border-[#A9843C] bg-[#FAFAF7]' : 'border-transparent hover:bg-[#FAFAF7]'
                             }`}
                           >
-                            <p className="text-sm font-semibold">{conv.userName}</p>
-                            <p className="mt-0.5 text-xs text-[#8a9081]">{conv.userEmail}</p>
+                            <div className="flex items-center justify-between gap-2">
+                              <p className="truncate text-sm font-semibold">{conv.userName}</p>
+                              {conv.adminUnreadCount > 0 && (
+                                <span className="shrink-0 rounded-full bg-[#fbf1f1] px-2 py-0.5 text-xs font-bold text-[#9B3232]">
+                                  {conv.adminUnreadCount}
+                                </span>
+                              )}
+                            </div>
+                            <p className="mt-0.5 truncate text-xs text-[#8a9081]">{conv.userEmail}</p>
+                            {conv.adminUnreadCount > 0 && conv.latestUnreadMessage?.message && (
+                              <p className="mt-1 truncate text-xs text-[#9B3232]">{conv.latestUnreadMessage.message}</p>
+                            )}
                             {conv.lastMessage && <p className="mt-1 truncate text-xs text-[#8a9081]">{conv.lastMessage}</p>}
                           </button>
                         ))}
@@ -1569,7 +1932,18 @@ function AdminPage() {
                               <div key={idx} className={`flex ${msg.senderRole === 'admin' ? 'justify-end' : 'justify-start'}`}>
                                 <div className={`max-w-xs px-4 py-2 text-sm ${msg.senderRole === 'admin' ? 'bg-[#163B2E] text-white' : 'border border-[#D9DBD2] bg-white'}`}>
                                   <div className={`mb-1 text-xs font-semibold ${msg.senderRole === 'admin' ? 'text-[#c9d6cd]' : 'text-[#8a9081]'}`}>{msg.senderName}</div>
-                                  {msg.message}
+                                  {msg.imageData && (
+                                    <a href={msg.imageData} target="_blank" rel="noreferrer" aria-label="Open attached image">
+                                      <img
+                                        src={msg.imageData}
+                                        alt="Chat attachment"
+                                        className="mb-2 max-h-56 max-w-full cursor-zoom-in rounded-md object-contain"
+                                      />
+                                    </a>
+                                  )}
+                                  {msg.message && msg.message !== 'Image attachment' && (
+                                    <p className="whitespace-pre-wrap">{msg.message}</p>
+                                  )}
                                   <div className={`mt-1 text-xs ${msg.senderRole === 'admin' ? 'text-[#c9d6cd]' : 'text-[#8a9081]'}`}>
                                     {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                                   </div>
@@ -1579,7 +1953,53 @@ function AdminPage() {
                           )}
                         </div>
                         <div className="border-t border-[#D9DBD2] p-3">
+                          {chatImageError && (
+                            <p className="mb-2 text-xs text-[#9B3232]" role="alert">{chatImageError}</p>
+                          )}
+                          {chatImageAttachment && (
+                            <div className="mb-2 flex items-center gap-2">
+                              <img src={chatImageAttachment} alt="Selected attachment preview" className="h-14 w-14 rounded-md object-cover" />
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setChatImageAttachment('');
+                                  setChatImageError('');
+                                  if (chatImageInputRef.current) chatImageInputRef.current.value = '';
+                                }}
+                                className="text-xs font-medium text-[#9B3232] hover:underline"
+                              >
+                                Remove image
+                              </button>
+                            </div>
+                          )}
                           <div className="flex gap-2">
+                            <input
+                              ref={chatImageInputRef}
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              className="hidden"
+                              onChange={async (event) => {
+                                const file = event.target.files?.[0];
+                                if (!file) return;
+                                try {
+                                  setChatImageAttachment(await readChatImage(file));
+                                  setChatImageError('');
+                                } catch (error) {
+                                  setChatImageError(error.message);
+                                  event.target.value = '';
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => chatImageInputRef.current?.click()}
+                              disabled={chatSending}
+                              aria-label="Attach an image"
+                              title="Attach an image (JPEG, PNG, or WebP; up to 1 MB)"
+                              className="rounded-md border border-[#c7ccc0] px-3 py-2 text-sm transition hover:bg-[#FAFAF7] disabled:opacity-50"
+                            >
+                              📷
+                            </button>
                             <input
                               type="text"
                               value={chatInput}
@@ -1589,8 +2009,9 @@ function AdminPage() {
                               className="flex-1 rounded-md border border-[#c7ccc0] bg-white px-3 py-2 text-sm outline-none focus:border-[#163B2E] focus:ring-2 focus:ring-[#163B2E]/15"
                             />
                             <button
+                              type="button"
                               onClick={handleSendChatMessage}
-                              disabled={!chatInput.trim()}
+                              disabled={(!chatInput.trim() && !chatImageAttachment) || chatSending}
                               className="rounded-md bg-[#163B2E] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[#0F2C22] disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               Send

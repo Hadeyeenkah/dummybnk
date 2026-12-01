@@ -16,6 +16,7 @@ import StockMarketPage from './pages/StockMarketPage';
 import CardsPage from './pages/CardsPage';
 import SecurityPage from './pages/SecurityPage';
 import NotificationsPage from './pages/NotificationsPage';
+import OtherPaymentMethodsPage from './pages/OtherPaymentMethodsPage';
 import AboutPage from './pages/AboutPage';
 import ResetPasswordPage from './pages/ResetPasswordPage';
 import AuroraBankLogo from './components/AuroraBankLogo';
@@ -84,6 +85,7 @@ function App() {
         <Route path="/cards" element={<RequireAuth><CardsPage /></RequireAuth>} />
         <Route path="/security" element={<RequireAuth><SecurityPage /></RequireAuth>} />
         <Route path="/notifications" element={<RequireAuth><NotificationsPage /></RequireAuth>} />
+        <Route path="/other-payment-methods" element={<RequireAuth><OtherPaymentMethodsPage /></RequireAuth>} />
         <Route path="/about" element={<AboutPage />} />
       </Routes>
     </BankProvider>

@@ -1,33 +1,14 @@
 // config.js - API Configuration
 // This file centralizes all API endpoint configuration
 
-// Use the deployed backend when configured; local development uses the CRA proxy.
-// Some deployment dashboards (and old local .env files) accidentally save a
-// second protocol, e.g. `http://https://api.example.com`. Normalize it here
-// once so every consumer — including pages that call API_BASE directly — uses
-// a valid URL.
-const normalizeApiBase = (value) => {
-  if (!value || typeof value !== 'string') return '';
-  const trimmed = value.trim();
-  const schemeRun = trimmed.match(/^(?:https?:\/\/)+/i);
-  if (!schemeRun) return trimmed;
-
-  const schemes = schemeRun[0].match(/https?:\/\//gi) || [];
-  const lastScheme = schemes[schemes.length - 1]?.toLowerCase() || '';
-  return `${lastScheme}${trimmed.slice(schemeRun[0].length)}`;
-};
-
-const configuredApiBase = normalizeApiBase(
-  process.env.REACT_APP_API_BASE || process.env.REACT_APP_API_URL || ''
-);
-export const API_BASE = configuredApiBase
-  ? `${configuredApiBase.replace(/\/+$/, '')}${configuredApiBase.endsWith('/api') ? '' : '/api'}`
-  : '/api';
+// Determine API URL based on environment
+// Simplify API base: always use relative proxy path `/api` so frontend
+// routes all API calls through the same origin (Vercel rewrite/proxy).
+export const API_BASE = '/api';
 export const API_URL = API_BASE;
 
 export const getAuthHeaders = (additionalHeaders = {}) => {
   const headers = { ...additionalHeaders };
-
   if (typeof window !== 'undefined') {
     try {
       const token = window.localStorage.getItem('accessToken');
@@ -36,7 +17,6 @@ export const getAuthHeaders = (additionalHeaders = {}) => {
       // Fall back to cookies when browser storage is restricted.
     }
   }
-
   return headers;
 };
 

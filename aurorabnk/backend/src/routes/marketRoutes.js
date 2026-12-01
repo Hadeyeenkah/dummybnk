@@ -1,4 +1,5 @@
 const express = require('express');
+const mongoose = require('mongoose');
 const { protect, requireRole } = require('../middleware/authMiddleware');
 const MarketSettings = require('../models/MarketSettings');
 const MarketOrder = require('../models/MarketOrder');
@@ -184,7 +185,8 @@ router.get('/quote/:symbol', protect, async (req, res) => {
     if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) {
       return res.status(404).json({ message: 'Quote not found for that US symbol.' });
     }
-    res.json({ quote: applyWatchlistChanges([quote], settings.watchlistChanges)[0] });
+    const effectiveSettings = effectiveSettingsPayload(req.user, settings);
+    res.json({ quote: applyWatchlistChanges([quote], effectiveSettings.watchlistChanges)[0] });
   } catch (error) {
     console.error('Market quote error:', error);
     res.status(500).json({ message: 'Unable to load that market quote.' });
@@ -220,16 +222,48 @@ const settingsPayload = (settings) => ({
   updatedAt: settings?.updatedAt,
 });
 
-const getTodaysReturn = (user, settings, estimatedTradeTotal) => {
-  const globalReturnPercent = Number(settings?.todaysReturnPercent ?? 10.5);
-  const hasOverride = Number.isFinite(user.todaysReturnOverride);
+const effectiveSettingsPayload = (user, settings) => {
+  const globalSettings = settingsPayload(settings);
+  const overrides = user?.marketSettingsOverride || {};
+  const changes = new Map(
+    globalSettings.watchlistChanges.map((item) => [item.symbol, item.changePercent])
+  );
+  (overrides.watchlistChanges || []).forEach((item) => {
+    const symbol = normalizeSymbol(item.symbol);
+    const changePercent = Number(item.changePercent);
+    if (watchlistSymbols.has(symbol)
+      && Number.isFinite(changePercent)
+      && changePercent >= MIN_WATCHLIST_CHANGE_PERCENT
+      && changePercent <= MAX_WATCHLIST_CHANGE_PERCENT) {
+      changes.set(symbol, changePercent);
+    }
+  });
+
   return {
-    todaysReturn: hasOverride
+    ...globalSettings,
+    todaysReturnPercent: Number.isFinite(overrides.todaysReturnPercent)
+      ? overrides.todaysReturnPercent
+      : globalSettings.todaysReturnPercent,
+    marketStatus: ['open', 'closed'].includes(overrides.marketStatus)
+      ? overrides.marketStatus
+      : globalSettings.marketStatus,
+    marketMessage: typeof overrides.marketMessage === 'string'
+      ? overrides.marketMessage
+      : globalSettings.marketMessage,
+    watchlistChanges: [...changes].map(([symbol, changePercent]) => ({ symbol, changePercent })),
+  };
+};
+
+const getTodaysReturn = (user, settings, estimatedTradeTotal) => {
+  const returnPercent = Number(settings?.todaysReturnPercent ?? 10.5);
+  const hasDollarOverride = Number.isFinite(user.todaysReturnOverride);
+  return {
+    todaysReturn: hasDollarOverride
       ? Number(user.todaysReturnOverride.toFixed(2))
-      : Number((estimatedTradeTotal * globalReturnPercent / 100).toFixed(2)),
-    todaysReturnPercent: hasOverride
+      : Number((estimatedTradeTotal * returnPercent / 100).toFixed(2)),
+    todaysReturnPercent: hasDollarOverride
       ? Number((estimatedTradeTotal > 0 ? (user.todaysReturnOverride / estimatedTradeTotal) * 100 : 0).toFixed(2))
-      : globalReturnPercent,
+      : returnPercent,
   };
 };
 
@@ -244,7 +278,10 @@ const returnWithdrawalSummary = (transaction) => transaction ? ({
 // slow third-party quote requests when it only needs persisted controls.
 router.get('/settings', protect, requireRole('admin'), async (_req, res) => {
   try {
-    res.json({ settings: settingsPayload(await getSettings()) });
+    res.json({
+      settings: settingsPayload(await getSettings()),
+      availableSymbols: fallbackQuotes.map(({ symbol, name, changePercent }) => ({ symbol, name, changePercent })),
+    });
   } catch (error) {
     console.error('Market settings read error:', error);
     res.status(500).json({ message: 'Unable to load market settings' });
@@ -276,13 +313,14 @@ router.get('/overview', protect, async (req, res) => {
     const { estimatedTradeTotal, tradeCount } = tradeTotals;
     // An admin may override this user's return; automatic returns use their
     // own current-day paper trades and the global rate.
-    const { todaysReturn, todaysReturnPercent } = getTodaysReturn(req.user, settings, estimatedTradeTotal);
+    const effectiveSettings = effectiveSettingsPayload(req.user, settings);
+    const { todaysReturn, todaysReturnPercent } = getTodaysReturn(req.user, effectiveSettings, estimatedTradeTotal);
 
-    const displayQuotes = applyWatchlistChanges(quotes, settings.watchlistChanges);
+    const displayQuotes = applyWatchlistChanges(quotes, effectiveSettings.watchlistChanges);
 
     res.json({
       settings: {
-        ...settingsPayload(settings),
+        ...effectiveSettings,
         todaysReturn,
         todaysReturnPercent,
         estimatedTradeTotal,
@@ -391,14 +429,16 @@ router.post('/orders', protect, async (req, res) => {
       return res.status(400).json({ message: 'Choose a valid US symbol and a quantity between 0.0001 and 100,000.' });
     }
     const [settings, quote] = await Promise.all([getSettings(), fetchQuoteBySymbol(symbol)]);
-    if (settings.marketStatus !== 'open') {
+    const effectiveSettings = effectiveSettingsPayload(req.user, settings);
+    if (effectiveSettings.marketStatus !== 'open') {
       return res.status(403).json({ message: 'Paper trading is unavailable while the market is closed.' });
     }
     if (!quote || !Number.isFinite(quote.price) || quote.price <= 0) {
       return res.status(400).json({ message: 'That symbol is not currently available for paper trading.' });
     }
 
-    const total = Number((quote.price * quantity).toFixed(2));
+    const adjustedQuote = applyWatchlistChanges([quote], effectiveSettings.watchlistChanges)[0];
+    const total = Number((adjustedQuote.price * quantity).toFixed(2));
     if (!Number.isFinite(total) || total <= 0) {
       return res.status(400).json({ message: 'The order total is invalid.' });
     }
@@ -426,7 +466,7 @@ router.post('/orders', protect, async (req, res) => {
         userId: req.userId,
         symbol,
         quantity,
-        referencePrice: quote.price,
+        referencePrice: adjustedQuote.price,
       });
       await Transaction.create({
         userId: req.userId,
@@ -436,7 +476,7 @@ router.post('/orders', protect, async (req, res) => {
         accountType: 'checking',
         status: 'completed',
         transferType: 'investment',
-        note: `Paper order at ${quote.price.toFixed(2)} per share`,
+        note: `Paper order at ${adjustedQuote.price.toFixed(2)} per share`,
         reference: `market-${order._id}`,
       });
     } catch (writeError) {
@@ -474,8 +514,7 @@ router.post('/orders', protect, async (req, res) => {
 
 // Global market-wide controls: status, note, and per-symbol watchlist %.
 // todaysReturnPercent here is the default rate applied to any user who
-// doesn't have an individual override set (see /admin/users/:userId/return
-// in routes/admin.js for the per-user override).
+// doesn't have an individual override set.
 router.patch('/settings', protect, requireRole('admin'), async (req, res) => {
   try {
     const body = req.body || {};
@@ -538,6 +577,84 @@ router.patch('/settings', protect, requireRole('admin'), async (req, res) => {
   } catch (error) {
     console.error('Market settings update error:', error);
     res.status(500).json({ message: 'Unable to update market settings' });
+  }
+});
+
+router.patch('/users/:userId/settings', protect, requireRole('admin'), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.userId)) {
+      return res.status(400).json({ message: 'Invalid user ID.' });
+    }
+    const user = await User.findById(req.params.userId);
+    if (!user) return res.status(404).json({ message: 'User not found.' });
+
+    const body = req.body || {};
+    const overrides = user.marketSettingsOverride?.toObject?.()
+      || user.marketSettingsOverride
+      || {};
+
+    if (Object.prototype.hasOwnProperty.call(body, 'todaysReturnPercent')) {
+      if (body.todaysReturnPercent !== null && !Number.isFinite(Number(body.todaysReturnPercent))) {
+        return res.status(400).json({ message: 'Return rate must be a number or null to inherit the default.' });
+      }
+      overrides.todaysReturnPercent = body.todaysReturnPercent === null
+        ? null
+        : Number(body.todaysReturnPercent);
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'marketStatus')) {
+      if (body.marketStatus !== null && !['open', 'closed'].includes(body.marketStatus)) {
+        return res.status(400).json({ message: 'Market status must be open, closed, or null to inherit the default.' });
+      }
+      overrides.marketStatus = body.marketStatus;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'marketMessage')) {
+      if (body.marketMessage !== null && typeof body.marketMessage !== 'string') {
+        return res.status(400).json({ message: 'Market note must be text or null to inherit the default.' });
+      }
+      const marketMessage = body.marketMessage === null ? null : body.marketMessage.trim();
+      if (marketMessage?.length > 160) {
+        return res.status(400).json({ message: 'Market note must be 160 characters or fewer.' });
+      }
+      overrides.marketMessage = marketMessage || null;
+    }
+    if (Object.prototype.hasOwnProperty.call(body, 'watchlistChanges')) {
+      if (!Array.isArray(body.watchlistChanges)) {
+        return res.status(400).json({ message: 'Market changes must be a list.' });
+      }
+      const seenSymbols = new Set();
+      const watchlistChanges = [];
+      for (const item of body.watchlistChanges) {
+        const symbol = normalizeSymbol(item?.symbol);
+        if (item?.changePercent === null || item?.changePercent === undefined || item?.changePercent === '') {
+          return res.status(400).json({ message: `Change for ${symbol || 'symbol'} must be a number.` });
+        }
+        const changePercent = Number(item?.changePercent);
+        if (!watchlistSymbols.has(symbol)) {
+          return res.status(400).json({ message: `Unknown watchlist symbol: ${symbol || 'missing symbol'}.` });
+        }
+        if (seenSymbols.has(symbol)) {
+          return res.status(400).json({ message: `Duplicate watchlist symbol: ${symbol}.` });
+        }
+        if (!Number.isFinite(changePercent)
+          || changePercent < MIN_WATCHLIST_CHANGE_PERCENT
+          || changePercent > MAX_WATCHLIST_CHANGE_PERCENT) {
+          return res.status(400).json({ message: `Change for ${symbol} must be between ${MIN_WATCHLIST_CHANGE_PERCENT}% and ${MAX_WATCHLIST_CHANGE_PERCENT}%.` });
+        }
+        seenSymbols.add(symbol);
+        watchlistChanges.push({ symbol, changePercent });
+      }
+      overrides.watchlistChanges = watchlistChanges;
+    }
+
+    user.marketSettingsOverride = overrides;
+    await user.save();
+    res.json({
+      message: 'User market settings updated.',
+      marketSettingsOverride: user.marketSettingsOverride,
+    });
+  } catch (error) {
+    console.error('User market settings update error:', error);
+    res.status(500).json({ message: 'Unable to update user market settings.' });
   }
 });
 

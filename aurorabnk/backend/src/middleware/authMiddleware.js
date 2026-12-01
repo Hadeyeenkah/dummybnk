@@ -37,6 +37,9 @@ exports.protect = async (req, res, next) => {
 		if (user.approvalStatus !== 'approved') {
 			return res.status(403).json({ message: 'This account is not approved for access.' });
 		}
+		if (user.isLocked) {
+			return res.status(403).json({ message: 'Your account has been locked. Please contact the bank for assistance.' });
+		}
 		req.user = user;
 		req.userId = decoded.userId;
 		next();
@@ -62,6 +65,9 @@ exports.protect = async (req, res, next) => {
 				}
 				if (user.approvalStatus !== 'approved') {
 					return res.status(403).json({ message: 'This account is not approved for access.' });
+				}
+				if (user.isLocked) {
+					return res.status(403).json({ message: 'Your account has been locked. Please contact the bank for assistance.' });
 				}
 				req.user = user;
 				req.userId = decoded.userId;

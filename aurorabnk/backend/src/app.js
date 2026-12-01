@@ -3,18 +3,10 @@ const cors = require('cors');
 const cookieParser = require('cookie-parser');
 const dotenv = require('dotenv');
 const path = require('path');
-const mongoose = require('mongoose');
 
 // Load .env.local for local development, then fallback to .env
 dotenv.config({ path: path.resolve(__dirname, '../.env.local') });
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
-
-// In production (e.g. Vercel), also load the committed production defaults
-// as a fallback. dotenv never overrides variables that are already set, so
-// values configured in the Vercel dashboard always take precedence.
-if (process.env.NODE_ENV === 'production') {
-  dotenv.config({ path: path.resolve(__dirname, '../.env.production') });
-}
 
 const app = express();
 
@@ -32,18 +24,9 @@ const defaultOrigins = [
   'https://aurorabank.net',
   'https://www.aurorabank.net',
   'http://localhost:3000',
-  'http://localhost:3005',
-  'http://127.0.0.1:3000',
-  'http://127.0.0.1:3005',
-  'http://localhost:5001',
-  'http://127.0.0.1:5001'
+  'http://localhost:5001'
 ];
 const allowedOrigins = Array.from(new Set([...envOrigins, ...defaultOrigins]));
-const isLocalOrLanOrigin = (origin) => {
-  if (!origin) return true;
-  return /^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])(?::\d+)?$/i.test(origin)
-    || /^https?:\/\/(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+|169\.254\.\d+\.\d+)(?::\d+)?$/i.test(origin);
-};
 
 const corsOptions = {
   origin: function(origin, callback) {
@@ -53,9 +36,8 @@ const corsOptions = {
       return callback(null, true);
     }
     const isVercelPreview = /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin || '');
-    const isAllowed = allowedOrigins.includes(origin) || isVercelPreview || isLocalOrLanOrigin(origin);
 
-    if (isAllowed) {
+    if (allowedOrigins.includes(origin) || isVercelPreview) {
       console.log(`[CORS] Allowed origin: ${origin}`);
       return callback(null, true);
     }
@@ -65,7 +47,7 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie', 'X-Requested-With', 'Idempotency-Key'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie', 'X-Requested-With'],
   exposedHeaders: ['Set-Cookie'],
   preflightContinue: false,
   optionsSuccessStatus: 204
@@ -76,9 +58,9 @@ app.options('*', cors(corsOptions));
 
 // Additional middleware to ensure Safari/Apple devices can authenticate
 app.use((req, res, next) => {
-  // Ensure CORS headers are set for Safari and local/mobile devices.
+  // Ensure CORS headers are set for Safari
   const origin = req.headers.origin;
-  if (origin && (allowedOrigins.includes(origin) || isLocalOrLanOrigin(origin) || /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin))) {
+  if (origin && allowedOrigins.includes(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Vary', 'Origin');
@@ -86,38 +68,15 @@ app.use((req, res, next) => {
   next();
 });
 
-// Parse JSON and cookies
-app.use(express.json());
+// Chat image attachments are sent as small base64 data URLs.
+app.use(express.json({ limit: '2mb' }));
 app.use(cookieParser());
+
+
 
 // Health check route
 app.get('/api/health', (req, res) => {
   res.status(200).json({ status: 'ok', message: 'API is healthy' });
-});
-
-// Auth-scoped health alias. The frontend probes /api/auth/health when
-// detecting a reachable backend; without this it returns a noisy 404.
-app.get('/api/auth/health', (req, res) => {
-  res.status(200).json({ status: 'ok', message: 'Auth API is healthy' });
-});
-
-// Deep health check: confirms MongoDB is actually connected and reachable,
-// not just that the server process booted. Visit /api/health/db directly
-// to verify the database connection on Vercel.
-app.get('/api/health/db', async (req, res) => {
-  const state = mongoose.connection.readyState;
-  const states = ['disconnected', 'connected', 'connecting', 'disconnecting'];
-
-  if (state === 1) {
-    try {
-      await mongoose.connection.db.admin().ping();
-      return res.status(200).json({ status: 'ok', mongodb: 'connected', ping: 'success' });
-    } catch (err) {
-      return res.status(500).json({ status: 'error', mongodb: 'connected but ping failed', error: err.message });
-    }
-  }
-
-  return res.status(503).json({ status: 'error', mongodb: states[state] || 'unknown' });
 });
 
 // Mount admin routes
@@ -136,17 +95,11 @@ app.use('/api/auth', authRoutes);
 const transactionRoutes = require('./routes/transactionRoutes');
 app.use('/api/transactions', transactionRoutes);
 
-// Money-transfer routes must be mounted before the /api fallback. Without
-// this, the transfer screen receives a JSON 404 for every submission.
+// Mount external and internal transfer routes before the API 404 handler.
 const transferRoutes = require('./routes/transferRoutes');
 app.use('/api/transfers', transferRoutes);
 
-// Mount bill payment routes before the API fallback handler.
-// The Bills page uses GET/POST /api/bills for payment history and new payments.
-const billRoutes = require('./routes/billRoutes');
-app.use('/api/bills', billRoutes);
-
-// Market data and paper-trading routes.
+// Mount market data and paper-trading routes before the API 404 handler.
 const marketRoutes = require('./routes/marketRoutes');
 app.use('/api/market', marketRoutes);
 
@@ -158,6 +111,10 @@ app.use('/api', (req, res) => {
 // Global JSON error handler so production never returns HTML error pages
 app.use((err, req, res, _next) => {
   console.error('❌ Unhandled app error:', err);
+
+  if (err?.type === 'entity.too.large') {
+    return res.status(413).json({ message: 'Request body is too large.' });
+  }
 
   if (err && err.message === 'Not allowed by CORS') {
     return res.status(403).json({ message: 'CORS origin not allowed' });

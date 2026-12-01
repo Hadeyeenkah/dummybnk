@@ -8,6 +8,19 @@ const generateAccountNumber = () => {
   return `${timestamp}${random}`;
 };
 
+const MarketSettingsOverrideSchema = new mongoose.Schema(
+  {
+    todaysReturnPercent: { type: Number, default: null },
+    marketStatus: { type: String, enum: ['open', 'closed', null], default: null },
+    marketMessage: { type: String, default: null, maxlength: 160 },
+    watchlistChanges: [{
+      symbol: { type: String, uppercase: true, trim: true },
+      changePercent: { type: Number, min: -99.99, max: 100 },
+    }],
+  },
+  { _id: false }
+);
+
 const UserSchema = new mongoose.Schema(
   {
     firstName: {
@@ -110,6 +123,10 @@ const UserSchema = new mongoose.Schema(
       enum: ['user', 'admin'],
       default: 'user'
     },
+    isLocked: {
+      type: Boolean,
+      default: false
+    },
     approvalStatus: {
       type: String,
       enum: ['pending', 'approved', 'declined'],
@@ -192,6 +209,11 @@ const UserSchema = new mongoose.Schema(
     todaysReturnOverride: {
       type: Number,
       default: null
+    },
+
+    marketSettingsOverride: {
+      type: MarketSettingsOverrideSchema,
+      default: () => ({}),
     },
 
     // Admin messages/notifications for users

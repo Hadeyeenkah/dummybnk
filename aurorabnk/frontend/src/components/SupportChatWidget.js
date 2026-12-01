@@ -1,46 +1,79 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useBankContext } from '../context/BankContext';
-import { API_BASE, getAuthHeaders } from '../config';
+import { API_BASE } from '../config';
+import { readChatImage } from '../utils/chatImage';
 import '../App.css';
 
-function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
+function SupportChatWidget({
+  lockedSupportToken,
+  autoOpen = false,
+  isOpen,
+  onOpen,
+  onClose,
+  initialMessage = '',
+}) {
   const { currentUser } = useBankContext();
-  const [chatOpen, setChatOpen] = useState(isOpen);
+  const [internalChatOpen, setInternalChatOpen] = useState(autoOpen);
+  const chatOpen = typeof isOpen === 'boolean' ? isOpen : internalChatOpen;
   const [messages, setMessages] = useState([]);
   const [inputMessage, setInputMessage] = useState('');
+  const [imageAttachment, setImageAttachment] = useState('');
   const [loading, setLoading] = useState(false);
   const [conversationId, setConversationId] = useState(null);
   const [initializing, setInitializing] = useState(false);
   const [sendError, setSendError] = useState('');
   const messagesEndRef = useRef(null);
+  const imageInputRef = useRef(null);
   const apiBase = API_BASE;
+  const chatRoute = lockedSupportToken ? '/chat/locked-support' : '/chat';
+  const getAuthHeaders = useCallback((headers = {}) => ({
+    ...headers,
+    ...(lockedSupportToken ? { Authorization: `Bearer ${lockedSupportToken}` } : {}),
+  }), [lockedSupportToken]);
+
+  const openChat = () => {
+    if (onOpen) onOpen();
+    if (typeof isOpen !== 'boolean') setInternalChatOpen(true);
+  };
+
+  const closeChat = () => {
+    if (onClose) onClose();
+    if (typeof isOpen !== 'boolean') setInternalChatOpen(false);
+  };
 
   useEffect(() => {
-    setChatOpen(isOpen);
-  }, [isOpen]);
+    if (initialMessage) setInputMessage(initialMessage);
+  }, [initialMessage]);
 
   // Fetch messages
   const fetchMessages = useCallback(async (convId) => {
     try {
-      const res = await fetch(`${apiBase}/chat/messages/${convId}`, {
+      const res = await fetch(`${apiBase}${chatRoute}/messages/${encodeURIComponent(convId)}`, {
         credentials: 'include',
         headers: getAuthHeaders(),
       });
       if (res.ok) {
         const data = await res.json();
         setMessages(data.messages || []);
+        setSendError('');
         
         // Mark as read
-        await fetch(`${apiBase}/chat/messages/${convId}/read`, {
+        await fetch(`${apiBase}${chatRoute}/messages/${encodeURIComponent(convId)}/read`, {
           method: 'PUT',
           credentials: 'include',
           headers: getAuthHeaders(),
         });
+      } else {
+        const data = await res.json().catch(() => ({}));
+        if (lockedSupportToken) {
+          setSendError(data.message || 'Unable to load the customer-service chat.');
+        }
       }
     } catch (err) {
       console.error('Error fetching messages:', err);
+      if (lockedSupportToken) setSendError('Unable to connect to customer service. Please try again.');
     }
-  }, [apiBase]);
+  }, [apiBase, chatRoute, getAuthHeaders, lockedSupportToken]);
 
   const ensureConversation = useCallback(async () => {
     if (conversationId) return conversationId;
@@ -48,12 +81,12 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
     setInitializing(true);
     setSendError('');
     try {
-      const res = await fetch(`${apiBase}/chat/conversation`, {
+      const res = await fetch(`${apiBase}${chatRoute}/conversation`, {
         credentials: 'include',
         headers: getAuthHeaders(),
       });
+      const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        const data = await res.json();
         const convId = data.conversation?._id;
         if (convId) {
           setConversationId(convId);
@@ -61,7 +94,7 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
           return convId;
         }
       }
-      setSendError('Unable to start chat. Please try again.');
+      setSendError(data.message || 'Unable to start chat. Please try again.');
       return null;
     } catch (err) {
       console.error('Error initializing chat:', err);
@@ -70,14 +103,14 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
     } finally {
       setInitializing(false);
     }
-  }, [apiBase, conversationId, fetchMessages]);
+  }, [apiBase, chatRoute, conversationId, fetchMessages, getAuthHeaders]);
 
   // Initialize conversation
   useEffect(() => {
-    if (currentUser && chatOpen) {
+    if ((currentUser || lockedSupportToken) && chatOpen) {
       ensureConversation();
     }
-  }, [chatOpen, currentUser, ensureConversation]);
+  }, [chatOpen, currentUser, ensureConversation, lockedSupportToken]);
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -99,7 +132,7 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
   const handleSendMessage = async (e) => {
     e.preventDefault();
     const trimmed = inputMessage.trim();
-    if (!trimmed) return;
+    if ((!trimmed && !imageAttachment) || loading) return;
 
     const convId = await ensureConversation();
     if (!convId) return;
@@ -110,28 +143,33 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
       {
         _optimisticId: optimisticId,
         senderRole: 'user',
-        message: trimmed,
+        message: trimmed || 'Image attachment',
+        imageData: imageAttachment || undefined,
         createdAt: new Date().toISOString(),
       },
     ]);
-    setInputMessage('');
 
     setLoading(true);
     try {
-      const res = await fetch(`${apiBase}/chat/messages`, {
+      const res = await fetch(`${apiBase}${chatRoute}/messages`, {
         method: 'POST',
         credentials: 'include',
         headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           conversationId: convId,
           message: trimmed,
+          imageData: imageAttachment || undefined,
         }),
       });
 
       if (res.ok) {
+        setInputMessage('');
+        setImageAttachment('');
+        if (imageInputRef.current) imageInputRef.current.value = '';
         await fetchMessages(convId);
       } else {
-        setSendError('Message failed to send. Please try again.');
+        const data = await res.json().catch(() => ({}));
+        setSendError(data.message || 'Message failed to send. Please try again.');
         setMessages((prev) => prev.filter((msg) => msg._optimisticId !== optimisticId));
       }
     } catch (err) {
@@ -149,10 +187,7 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
     <div className="fixed bottom-4 right-4 z-50">
       {!chatOpen ? (
         <button
-          onClick={() => {
-            setChatOpen(true);
-            onOpen?.();
-          }}
+          onClick={openChat}
           className="relative flex items-center justify-center w-14 h-14 rounded-full bg-cyan-500 hover:bg-cyan-600 text-white shadow-lg transition transform hover:scale-110"
           title="Chat with support"
         >
@@ -169,13 +204,12 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
           <div className="bg-gradient-to-r from-cyan-600 to-cyan-500 px-4 py-3 flex items-center justify-between">
             <div>
               <p className="font-semibold text-white">Aurora Support</p>
-              <p className="text-xs text-cyan-100">We're here to help</p>
+              <p className="text-xs text-cyan-100">
+                {lockedSupportToken ? 'Contact customer service about your account' : "We're here to help"}
+              </p>
             </div>
             <button
-              onClick={() => {
-                setChatOpen(false);
-                onClose?.();
-              }}
+              onClick={closeChat}
               className="text-white hover:bg-white/20 rounded-lg p-2 transition"
             >
               ✕
@@ -201,7 +235,16 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
                         : 'bg-slate-700 text-slate-100'
                     }`}
                   >
-                    {msg.message}
+                    {msg.imageData && (
+                      <a href={msg.imageData} target="_blank" rel="noreferrer" aria-label="Open attached image">
+                        <img
+                          src={msg.imageData}
+                          alt="Chat attachment"
+                          className="mb-2 max-h-48 max-w-full cursor-zoom-in rounded-md object-contain"
+                        />
+                      </a>
+                    )}
+                    {msg.message && msg.message !== 'Image attachment' && <p className="whitespace-pre-wrap">{msg.message}</p>}
                     <div className="text-xs mt-1 opacity-70">
                       {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                     </div>
@@ -219,7 +262,49 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
                 {sendError || 'Connecting to support...'}
               </div>
             )}
+            {imageAttachment && (
+              <div className="mb-2 flex items-center gap-2">
+                <img src={imageAttachment} alt="Selected attachment preview" className="h-14 w-14 rounded-md object-cover" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setImageAttachment('');
+                    if (imageInputRef.current) imageInputRef.current.value = '';
+                  }}
+                  className="text-xs text-rose-300 hover:text-rose-200"
+                >
+                  Remove image
+                </button>
+              </div>
+            )}
             <div className="flex gap-2">
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp"
+                className="hidden"
+                onChange={async (event) => {
+                  const file = event.target.files?.[0];
+                  if (!file) return;
+                  try {
+                    setImageAttachment(await readChatImage(file));
+                    setSendError('');
+                  } catch (error) {
+                    setSendError(error.message);
+                    event.target.value = '';
+                  }
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => imageInputRef.current?.click()}
+                disabled={loading || initializing}
+                aria-label="Attach an image"
+                title="Attach an image (JPEG, PNG, or WebP; up to 1 MB)"
+                className="rounded-lg border border-slate-600 px-3 py-2 text-white transition hover:bg-slate-800 disabled:opacity-50"
+              >
+                📷
+              </button>
               <input
                 type="text"
                 value={inputMessage}
@@ -230,7 +315,7 @@ function SupportChatWidget({ isOpen = false, onOpen, onClose }) {
               />
               <button
                 type="submit"
-                disabled={loading || initializing || !inputMessage.trim()}
+                disabled={loading || initializing || (!inputMessage.trim() && !imageAttachment)}
                 className="rounded-lg bg-cyan-500 hover:bg-cyan-600 disabled:opacity-50 px-3 py-2 text-white font-semibold transition"
               >
                 {loading ? '...' : 'Send'}
