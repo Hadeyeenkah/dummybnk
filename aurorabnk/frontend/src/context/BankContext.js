@@ -177,6 +177,8 @@ const getEndpoint = useCallback(
       // If unauthorized, handle explicitly (expected when not logged in)
       if (res.status === 401 || res.status === 403) {
         console.debug('No existing session (401 - expected when not logged in)');
+        localStorage.removeItem('accessToken');
+        localStorage.removeItem('refreshToken');
         setIsAuthenticated(false);
         setCurrentUser(null);
         return false;
@@ -289,7 +291,7 @@ const getEndpoint = useCallback(
       setBackendError(null);
       
       console.log('📡 Login response status:', res.status);
-      console.log('🍪 Response headers:', Array.from(res.headers.entries()));
+      console.log('📡 Login request ID:', res.headers.get('x-vercel-id') || 'unavailable');
       
       if (!res.ok) {
         // Check if response is JSON
@@ -302,11 +304,13 @@ const getEndpoint = useCallback(
             setCurrentUser(null);
             setIsAuthenticated(false);
           }
-          console.error('❌ Login failed:', {
+          console.error('❌ Login failed:', JSON.stringify({
             status: res.status,
             code: errorData.code,
             message: errorData.message,
-          });
+            serverError: errorData.error,
+            requestId: res.headers.get('x-vercel-id'),
+          }));
           return {
             success: false,
             message: errorData.message || `Login failed (${res.status})`,
