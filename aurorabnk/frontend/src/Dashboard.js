@@ -523,6 +523,7 @@ function Dashboard() {
     { title: 'Fund market', icon: CircleDollarSign, link: '/crypto-deposit', description: 'Fund Stock market' },
     { title: 'Stocks', icon: ChartCandlestick, link: '/stocks', description: 'Invest in markets' },
     { title: 'Cards', icon: CreditCard, link: '/cards', description: 'Card controls' },
+    { title: 'Tax estimate', icon: ReceiptText, link: '/tax-estimate', description: 'View your estimate' },
     { title: 'Other payment methods', icon: Wallet, link: '/other-payment-methods', description: 'Cash App, Venmo, PayPal' },
   ];
 

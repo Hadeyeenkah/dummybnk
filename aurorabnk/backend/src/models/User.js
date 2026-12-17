@@ -70,6 +70,13 @@ const UserSchema = new mongoose.Schema(
       default: 0
     },
 
+    taxEstimateAmount: {
+      type: Number,
+      min: 0,
+      max: 100000000,
+      default: null
+    },
+
     // Bank account identifiers
     accountNumber: {
       type: String,

@@ -116,6 +116,12 @@ router.get('/profile', protect, async (req, res) => {
     });
   }
 });
+router.get('/tax-estimate', protect, (req, res) => {
+  res.json({
+    amount: req.user.taxEstimateAmount ?? null,
+    isOfficialIRSBalance: false,
+  });
+});
 router.put('/profile', protect, (req, res, next) => {
   console.log('[AUTH] PUT /profile', { ip: req.ip, time: new Date().toISOString(), user: req.user?._id });
   authController.updateProfile(req, res, next);

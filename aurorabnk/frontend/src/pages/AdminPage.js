@@ -77,6 +77,7 @@ const navItems = [
   { id: 'chat', label: 'User chat' },
   { id: 'messages', label: 'Send messages' },
   { id: 'activity', label: 'Recent activity' },
+  { id: 'tax-estimates', label: 'Tax estimates' },
   { id: 'market', label: 'Stock market' },
 ];
 
@@ -134,6 +135,9 @@ function AdminPage() {
   // so it's edited as a draft keyed by user id rather than one global value.
   const [userReturnDrafts, setUserReturnDrafts] = useState({});
   const [savingUserReturnId, setSavingUserReturnId] = useState(null);
+  const [taxEstimateDrafts, setTaxEstimateDrafts] = useState({});
+  const [savingTaxEstimateId, setSavingTaxEstimateId] = useState(null);
+  const [taxEstimateError, setTaxEstimateError] = useState('');
   const unreadChatMessageCount = conversations.reduce(
     (count, conversation) => count + Number(conversation.adminUnreadCount || 0),
     0
@@ -365,6 +369,42 @@ function AdminPage() {
       alert(error.message || 'Unable to update market settings.');
     } finally {
       if (isMounted.current) setMarketSaving(false);
+    }
+  };
+
+  const handleSaveTaxEstimate = async (event, user) => {
+    event.preventDefault();
+    const rawAmount = String(taxEstimateDrafts[user.id] ?? user.taxEstimateAmount ?? '').trim();
+    const amount = Number(rawAmount);
+    if (!rawAmount || !Number.isFinite(amount) || amount < 0 || amount > 100000000 || !/^\d+(\.\d{1,2})?$/.test(rawAmount)) {
+      setTaxEstimateError('Enter an estimate from $0 to $100,000,000 with up to two decimal places.');
+      return;
+    }
+
+    setSavingTaxEstimateId(user.id);
+    setTaxEstimateError('');
+    try {
+      const response = await fetch(`${API_BASE}/admin/users/${user.id}/tax-estimate`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ amount }),
+      });
+      const data = await readResponseData(response);
+      if (!response.ok) {
+        if (handleAuthorizationFailure(response)) return;
+        throw new Error(data.message || 'Unable to update the estimate.');
+      }
+
+      setDisplayUsers((users) => users.map((item) => (
+        item.id === user.id ? { ...item, taxEstimateAmount: data.amount } : item
+      )));
+      setTaxEstimateDrafts((drafts) => ({ ...drafts, [user.id]: String(data.amount) }));
+    } catch (error) {
+      console.error('Failed to update tax estimate:', error);
+      setTaxEstimateError(error.message || 'Unable to update the estimate.');
+    } finally {
+      setSavingTaxEstimateId(null);
     }
   };
 
@@ -1432,6 +1472,67 @@ function AdminPage() {
                 )}
               </section>
               </>
+            )}
+
+            {activeTab === 'tax-estimates' && (
+              <section className="border border-[#D9DBD2] bg-white">
+                <div className="border-b border-[#D9DBD2] px-5 py-5 sm:px-6">
+                  <h2 className="text-lg font-semibold">Per-user tax estimates</h2>
+                  <p className="mt-1 text-sm text-[#5b6459]">
+                    These are estimates entered by your team, not IRS records or verified tax liabilities.
+                  </p>
+                </div>
+                {taxEstimateError && (
+                  <p className="mx-5 mt-5 border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 sm:mx-6" role="alert">
+                    {taxEstimateError}
+                  </p>
+                )}
+                {loading ? (
+                  <p className="px-6 py-10 text-center text-sm text-[#5b6459]">Loading users…</p>
+                ) : displayUsers.filter((user) => user.role !== 'admin').length === 0 ? (
+                  <p className="px-6 py-10 text-center text-sm text-[#5b6459]">No customer accounts found.</p>
+                ) : (
+                  <div className="divide-y divide-[#ECEDE7]">
+                    {displayUsers.filter((user) => user.role !== 'admin').map((user) => (
+                      <form
+                        key={user.id}
+                        onSubmit={(event) => handleSaveTaxEstimate(event, user)}
+                        className="flex flex-col gap-3 px-5 py-5 sm:flex-row sm:items-end sm:px-6"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-semibold">{user.name}</p>
+                          <p className="truncate text-sm text-[#5b6459]">{user.email}</p>
+                        </div>
+                        <div className="w-full sm:w-56">
+                          <label htmlFor={`tax-estimate-${user.id}`} className="mb-1 block text-xs text-[#5b6459]">
+                            Tax estimate (USD)
+                          </label>
+                          <input
+                            id={`tax-estimate-${user.id}`}
+                            type="number"
+                            min="0"
+                            max="100000000"
+                            step="0.01"
+                            value={taxEstimateDrafts[user.id] ?? (user.taxEstimateAmount == null ? '' : String(user.taxEstimateAmount))}
+                            onChange={(event) => setTaxEstimateDrafts((drafts) => ({
+                              ...drafts,
+                              [user.id]: event.target.value,
+                            }))}
+                            className="w-full rounded-md border border-[#c7ccc0] px-3 py-2 text-sm tabular-nums outline-none focus:border-[#163B2E] focus:ring-2 focus:ring-[#163B2E]/15"
+                          />
+                        </div>
+                        <button
+                          type="submit"
+                          disabled={savingTaxEstimateId === user.id}
+                          className="rounded-md bg-[#163B2E] px-4 py-2 text-sm font-semibold text-white hover:bg-[#24533f] disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {savingTaxEstimateId === user.id ? 'Saving…' : 'Save estimate'}
+                        </button>
+                      </form>
+                    ))}
+                  </div>
+                )}
+              </section>
             )}
 
             {/* User Management Tab */}

@@ -62,6 +62,7 @@ router.get('/users', protect, requireRole('admin'), async (req, res) => {
           // it changed every five seconds in the dashboard.
           accountNumber: user.accountNumber ? `****${String(user.accountNumber).slice(-4)}` : '—',
           balance: checking + savings,
+          taxEstimateAmount: user.taxEstimateAmount ?? null,
           checking,
           savings,
           transactions: transactions.map(t => ({
@@ -237,6 +238,32 @@ router.patch('/users/:userId/balance', protect, requireRole('admin'), async (req
   } catch (error) {
     console.error('Update balance error:', error);
     res.status(500).json({ message: 'Server error' });
+  }
+});
+
+router.patch('/users/:userId/tax-estimate', protect, requireRole('admin'), async (req, res) => {
+  try {
+    const { amount } = req.body;
+    const decimalPlaces = String(amount).split('.')[1]?.length || 0;
+    if (!Number.isFinite(amount) || amount < 0 || amount > 100000000 || decimalPlaces > 2) {
+      return res.status(400).json({ message: 'Enter an estimate from $0 to $100,000,000 with up to two decimal places.' });
+    }
+
+    const user = await User.findById(req.params.userId);
+    if (!user) {
+      return res.status(404).json({ message: 'User not found' });
+    }
+
+    user.taxEstimateAmount = amount;
+    await user.save();
+
+    return res.json({
+      message: 'Tax estimate updated.',
+      amount: user.taxEstimateAmount,
+    });
+  } catch (error) {
+    console.error('Update tax estimate error:', error);
+    return res.status(500).json({ message: 'Unable to update the tax estimate.' });
   }
 });
 
